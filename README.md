@@ -76,9 +76,27 @@ in a worker, and Rollup only guards that for non-IIFE output.
 cd Socket_Server
 npm install
 ALLOWED_ORIGINS=http://localhost:5173 node server.js   # runs on :8002
+npm test                                               # origin gate + relay tests
 ```
-`ALLOWED_ORIGINS` is a comma-separated list of app origins. The server will not
-start without it, and it rejects connections from any other browser origin.
+`ALLOWED_ORIGINS` is a comma-separated list of app origins. The server refuses
+to start when it is missing or when an entry is anything other than an origin
+(a path, a missing scheme, a different separator), and it names the entry.
+Case, a default port and a trailing slash do not matter. Every browser
+handshake from any other origin is rejected, over polling and WebSocket, and
+logged so a missing entry is easy to spot.
+
+To also admit Netlify deploy previews and branch deploys, add
+`https://*--videomeet-app.netlify.app`: the `*` stands for exactly one hostname
+label, only works with https, and needs at least two labels after it
+(`https://*.com` is refused). A wildcard is only as strong as the host's naming
+rules. This one trusts Netlify not to let another customer register a site
+whose name ends in `--videomeet-app`, so leave it out if previews do not need
+to join calls. Never point a wildcard at a shared hosting domain:
+`https://*.netlify.app` would admit every Netlify site.
+
+The check is about which websites may use the server from a visitor's browser.
+It is not authentication: scripts and native clients send no `Origin` header
+and are not blocked.
 
 **Frontend**
 ```bash
@@ -87,3 +105,14 @@ npm install
 cp .env.example .env  # VITE_SOCKET_URL is required; the example points at the local server
 npm run dev           # runs on :5173
 ```
+`npm run build` refuses to run unless `VITE_SOCKET_URL` is set, is only the
+server's origin (no path) and uses `https://` (plain `http://` is allowed only
+for localhost), so a misconfigured deploy fails at build time instead of in
+every visitor's lobby.
+
+## Deploy
+
+| Where | What to set |
+|---|---|
+| Render (signaling) | Start command `node server.js`; `ALLOWED_ORIGINS=https://videomeet-app.netlify.app` (append `,https://*--videomeet-app.netlify.app` for deploy previews, see above). Set this **before** deploying a server version that requires it, or the service exits at boot. |
+| Netlify (frontend) | Build env `VITE_SOCKET_URL=https://<your-render-host>`. |

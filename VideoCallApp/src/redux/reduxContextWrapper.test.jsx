@@ -4,10 +4,11 @@ import { act, render } from "@testing-library/react";
 import { ReduxContext, ReduxContextWrapper, SocketContext } from "./reduxContextWrapper";
 import { SOCKET_EVENTS } from "./socketEvents";
 
-const { mockSocket, mockIo, peerHandlers } = vi.hoisted(() => {
+const { mockSocket, mockIo, peerHandlers, peerCtor } = vi.hoisted(() => {
   const handlers = {};
   return {
     mockIo: vi.fn(),
+    peerCtor: vi.fn(),
     peerHandlers: {},
     mockSocket: {
       handlers,
@@ -28,6 +29,7 @@ vi.mock("socket.io-client", () => ({ io: mockIo }));
 beforeEach(() => {
   vi.stubEnv("VITE_SOCKET_URL", "http://signal.test");
   mockIo.mockReset().mockReturnValue(mockSocket);
+  peerCtor.mockClear();
 });
 
 afterEach(() => {
@@ -37,6 +39,9 @@ afterEach(() => {
 vi.mock("peerjs", () => ({
   default: class {
     id = "peer-1";
+    constructor() {
+      peerCtor();
+    }
     on(event, handler) {
       peerHandlers[event] = handler;
     }
@@ -188,8 +193,27 @@ describe("ReduxContextWrapper signaling connection", () => {
     renderWrapper();
 
     expect(mockIo).not.toHaveBeenCalled();
+    expect(peerCtor).not.toHaveBeenCalled();
     expect(api.socketReady).toBe(false);
     expect(api.socketError).toMatch(/VITE_SOCKET_URL/);
+  });
+
+  it("dials the normalised origin of the configured URL", () => {
+    vi.stubEnv("VITE_SOCKET_URL", " HTTP://Signal.test/ ");
+    renderWrapper();
+
+    expect(mockIo).toHaveBeenCalledWith("http://signal.test");
+    expect(peerCtor).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a plaintext server in a production build", () => {
+    vi.stubEnv("PROD", true);
+    vi.stubEnv("VITE_SOCKET_URL", "http://socket-server.onrender.com");
+    renderWrapper();
+
+    expect(mockIo).not.toHaveBeenCalled();
+    expect(peerCtor).not.toHaveBeenCalled();
+    expect(api.socketError).toMatch(/https:\/\/ in production/);
   });
 
   it("connects to the configured server and reports its state", () => {
@@ -200,7 +224,8 @@ describe("ReduxContextWrapper signaling connection", () => {
 
     act(() => mockSocket.handlers.connect_error(new Error("refused")));
     expect(api.socketReady).toBe(false);
-    expect(api.socketError).toMatch(/Could not reach/);
+    expect(api.socketError).toMatch(/Could not reach the signaling server at signal\.test/);
+    expect(api.socketError).toMatch(/allowed-origins list/);
 
     act(() => mockSocket.handlers.connect());
     expect(api.socketReady).toBe(true);

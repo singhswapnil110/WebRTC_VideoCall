@@ -3,6 +3,7 @@ import { io } from "socket.io-client";
 import Peer from "peerjs";
 import { reducerFun } from "./reducer";
 import { SOCKET_EVENTS } from "./socketEvents";
+import { socketUrlProblem } from "../socketUrl";
 
 export const ReduxContext = createContext();
 export const SocketContext = createContext();
@@ -82,12 +83,16 @@ export const ReduxContextWrapper = ({ children }) => {
 
   // Initialize socket and peer once on mount
   useEffect(() => {
-    // No fallback address: a missing URL should say so, not quietly dial localhost.
-    const socketUrl = import.meta.env.VITE_SOCKET_URL?.trim();
-    if (!socketUrl) {
-      setSocketError("VITE_SOCKET_URL is not set, so there is no signaling server to join through.");
+    // No fallback address: an unusable URL is reported, never replaced by localhost.
+    const rawUrl = import.meta.env.VITE_SOCKET_URL;
+    const problem = socketUrlProblem(rawUrl, { production: import.meta.env.PROD });
+    if (problem) {
+      setSocketError(problem);
       return;
     }
+    // Dial the parsed origin: socket.io-client matches the scheme case-sensitively
+    // and would read "HTTP://host" as a hostname.
+    const { origin: socketUrl, host: serverHost } = new URL(rawUrl.trim());
 
     peerRef.current = new Peer();
     const socketInstance = io(socketUrl);
@@ -115,10 +120,13 @@ export const ReduxContextWrapper = ({ children }) => {
 
     socketInstance.on("disconnect", () => setSocketReady(false));
 
-    // Socket.IO keeps retrying after this, and "connect" clears the error.
+    // Socket.IO keeps retrying after this, and "connect" clears the error. The
+    // browser hides whether the server was down or rejected this origin, so say both.
     socketInstance.on("connect_error", () => {
       setSocketReady(false);
-      setSocketError("Could not reach the signaling server.");
+      setSocketError(
+        `Could not reach the signaling server at ${serverHost}, or this site is not on its allowed-origins list.`
+      );
     });
 
     socketRef.current.on(SOCKET_EVENTS.USER_JOINED, ({ userID, userName }) => {
