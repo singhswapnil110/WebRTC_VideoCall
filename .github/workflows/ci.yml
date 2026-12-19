@@ -11,6 +11,7 @@ permissions:
 jobs:
   app:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: VideoCallApp
@@ -24,9 +25,13 @@ jobs:
       - run: npm ci
       - run: npm test -- --run
       - run: npm run build
+        env:
+          # The production build refuses to run without an https signaling URL.
+          VITE_SOCKET_URL: https://signal.example.test
 
   server:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: Socket_Server
@@ -38,4 +43,4 @@ jobs:
           cache: npm
           cache-dependency-path: Socket_Server/package-lock.json
       - run: npm ci
-      - run: node --check server.js
+      - run: npm test

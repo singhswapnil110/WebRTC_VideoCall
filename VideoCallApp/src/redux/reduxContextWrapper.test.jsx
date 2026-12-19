@@ -1,12 +1,14 @@
 import React, { useContext } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import { ReduxContext, ReduxContextWrapper, SocketContext } from "./reduxContextWrapper";
 import { SOCKET_EVENTS } from "./socketEvents";
 
-const { mockSocket, peerHandlers } = vi.hoisted(() => {
+const { mockSocket, mockIo, peerHandlers, peerCtor } = vi.hoisted(() => {
   const handlers = {};
   return {
+    mockIo: vi.fn(),
+    peerCtor: vi.fn(),
     peerHandlers: {},
     mockSocket: {
       handlers,
@@ -22,11 +24,24 @@ const { mockSocket, peerHandlers } = vi.hoisted(() => {
   };
 });
 
-vi.mock("socket.io-client", () => ({ io: () => mockSocket }));
+vi.mock("socket.io-client", () => ({ io: mockIo }));
+
+beforeEach(() => {
+  vi.stubEnv("VITE_SOCKET_URL", "http://signal.test");
+  mockIo.mockReset().mockReturnValue(mockSocket);
+  peerCtor.mockClear();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 vi.mock("peerjs", () => ({
   default: class {
     id = "peer-1";
+    constructor() {
+      peerCtor();
+    }
     on(event, handler) {
       peerHandlers[event] = handler;
     }
@@ -38,8 +53,9 @@ vi.mock("peerjs", () => ({
 let api;
 const Probe = () => {
   const [state, dispatch] = useContext(ReduxContext);
-  const { joinRoomFunc, leaveRoomFunc, setRaisedHand, syncLocalStream, replaceOutgoingTrack } = useContext(SocketContext);
-  api = { state, dispatch, joinRoomFunc, leaveRoomFunc, setRaisedHand, syncLocalStream, replaceOutgoingTrack };
+  const { joinRoomFunc, leaveRoomFunc, setRaisedHand, syncLocalStream, replaceOutgoingTrack, socketReady, socketError } =
+    useContext(SocketContext);
+  api = { state, dispatch, joinRoomFunc, leaveRoomFunc, setRaisedHand, syncLocalStream, replaceOutgoingTrack, socketReady, socketError };
   return null;
 };
 
@@ -168,5 +184,54 @@ describe("ReduxContextWrapper calls", () => {
     act(() => callHandlers.close());
 
     expect(api.state.raisedHands).toEqual({ "peer-2": hand });
+  });
+});
+
+describe("ReduxContextWrapper signaling connection", () => {
+  it("does not fall back to a default server when VITE_SOCKET_URL is missing", () => {
+    vi.stubEnv("VITE_SOCKET_URL", " ");
+    renderWrapper();
+
+    expect(mockIo).not.toHaveBeenCalled();
+    expect(peerCtor).not.toHaveBeenCalled();
+    expect(api.socketReady).toBe(false);
+    expect(api.socketError).toMatch(/VITE_SOCKET_URL/);
+  });
+
+  it("dials the normalised origin of the configured URL", () => {
+    vi.stubEnv("VITE_SOCKET_URL", " HTTP://Signal.test/ ");
+    renderWrapper();
+
+    expect(mockIo).toHaveBeenCalledWith("http://signal.test");
+    expect(peerCtor).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a plaintext server in a production build", () => {
+    vi.stubEnv("PROD", true);
+    vi.stubEnv("VITE_SOCKET_URL", "http://socket-server.onrender.com");
+    renderWrapper();
+
+    expect(mockIo).not.toHaveBeenCalled();
+    expect(peerCtor).not.toHaveBeenCalled();
+    expect(api.socketError).toMatch(/https:\/\/ in production/);
+  });
+
+  it("connects to the configured server and reports its state", () => {
+    renderWrapper();
+    expect(mockIo).toHaveBeenCalledWith("http://signal.test");
+    expect(api.socketReady).toBe(false);
+    expect(api.socketError).toBe("");
+
+    act(() => mockSocket.handlers.connect_error(new Error("refused")));
+    expect(api.socketReady).toBe(false);
+    expect(api.socketError).toMatch(/Could not reach the signaling server at signal\.test/);
+    expect(api.socketError).toMatch(/allowed-origins list/);
+
+    act(() => mockSocket.handlers.connect());
+    expect(api.socketReady).toBe(true);
+    expect(api.socketError).toBe("");
+
+    act(() => mockSocket.handlers.disconnect());
+    expect(api.socketReady).toBe(false);
   });
 });

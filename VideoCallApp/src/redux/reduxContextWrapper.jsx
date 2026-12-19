@@ -3,6 +3,7 @@ import { io } from "socket.io-client";
 import Peer from "peerjs";
 import { reducerFun } from "./reducer";
 import { SOCKET_EVENTS } from "./socketEvents";
+import { socketUrlProblem } from "../socketUrl";
 
 export const ReduxContext = createContext();
 export const SocketContext = createContext();
@@ -28,6 +29,8 @@ export const ReduxContextWrapper = ({ children }) => {
   const [state, dispatch] = useReducer(reducerFun, initialState);
   const [peerReady, setPeerReady] = useState(false);
   const [peerID, setPeerID] = useState(null);
+  const [socketReady, setSocketReady] = useState(false);
+  const [socketError, setSocketError] = useState("");
   const [socket, setSocket] = useState(null);
   const { localStream, roomID, name } = state;
 
@@ -80,10 +83,19 @@ export const ReduxContextWrapper = ({ children }) => {
 
   // Initialize socket and peer once on mount
   useEffect(() => {
+    // No fallback address: an unusable URL is reported, never replaced by localhost.
+    const rawUrl = import.meta.env.VITE_SOCKET_URL;
+    const problem = socketUrlProblem(rawUrl, { production: import.meta.env.PROD });
+    if (problem) {
+      setSocketError(problem);
+      return;
+    }
+    // Dial the parsed origin: socket.io-client matches the scheme case-sensitively
+    // and would read "HTTP://host" as a hostname.
+    const { origin: socketUrl, host: serverHost } = new URL(rawUrl.trim());
+
     peerRef.current = new Peer();
-    const socketInstance = io(
-      import.meta.env.VITE_SOCKET_URL || "http://localhost:8002"
-    );
+    const socketInstance = io(socketUrl);
     socketRef.current = socketInstance;
     setSocket(socketInstance);
 
@@ -95,6 +107,8 @@ export const ReduxContextWrapper = ({ children }) => {
     // A reconnected client gets a fresh server-side socket that is in no room,
     // and peers have already dropped us, so rejoin and let them call back.
     socketInstance.on("connect", () => {
+      setSocketReady(true);
+      setSocketError("");
       const roomID = roomIDRef.current;
       if (!roomID || !peerRef.current?.id) return;
       socketInstance.emit(SOCKET_EVENTS.JOIN_ROOM, {
@@ -102,6 +116,17 @@ export const ReduxContextWrapper = ({ children }) => {
         userID: peerRef.current.id,
         userName: nameRef.current || "You",
       });
+    });
+
+    socketInstance.on("disconnect", () => setSocketReady(false));
+
+    // Socket.IO keeps retrying after this, and "connect" clears the error. The
+    // browser hides whether the server was down or rejected this origin, so say both.
+    socketInstance.on("connect_error", () => {
+      setSocketReady(false);
+      setSocketError(
+        `Could not reach the signaling server at ${serverHost}, or this site is not on its allowed-origins list.`
+      );
     });
 
     socketRef.current.on(SOCKET_EVENTS.USER_JOINED, ({ userID, userName }) => {
@@ -168,6 +193,8 @@ export const ReduxContextWrapper = ({ children }) => {
 
     return () => {
       socketRef.current?.off("connect");
+      socketRef.current?.off("disconnect");
+      socketRef.current?.off("connect_error");
       socketRef.current?.off(SOCKET_EVENTS.USER_JOINED);
       socketRef.current?.off(SOCKET_EVENTS.ROOM_HAND_STATE);
       socketRef.current?.off(SOCKET_EVENTS.RAISED_HAND_UPDATED);
@@ -179,6 +206,7 @@ export const ReduxContextWrapper = ({ children }) => {
       callsRef.current = {};
       setSocket(null);
       setPeerID(null);
+      setSocketReady(false);
     };
   }, []);
 
@@ -214,6 +242,8 @@ export const ReduxContextWrapper = ({ children }) => {
           leaveRoomFunc,
           peerReady,
           socket,
+          socketReady,
+          socketError,
           syncLocalStream,
           replaceOutgoingTrack,
           setRaisedHand,
