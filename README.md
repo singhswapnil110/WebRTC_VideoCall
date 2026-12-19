@@ -11,6 +11,10 @@ A real-time peer-to-peer video calling app. Create a room and share the link —
 | P2P Media | WebRTC via PeerJS |
 | Routing | React Router |
 
+Room links (`/room/<id>`) are client-side routes. On Netlify,
+`VideoCallApp/public/_redirects` serves `index.html` for every path that is
+not a real file, so a shared link or a refresh inside a room loads the app.
+
 ## Architecture
 
 ```
